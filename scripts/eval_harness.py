@@ -12,7 +12,8 @@ Provides T0-grade harness engineering for instructional knowledge graphs:
      - Evidence & Auxiliary Fidelity (10): local dashed evidence + key conclusions
   2. Multi-Candidate Tournament Selector (`--tournament`): evaluates 2+ architectural
      candidates head-to-head and promotes the highest-scoring optimal `.mmd` + `.excalidraw`.
-  3. Built-in 16-Test Regression Self-Test (`--self-test`).
+  3. Hard Excalidraw-Native Mermaid Gates: outer subgraph dashed frame styles (`style Bxx ... stroke-dasharray`), pre-positioned auxiliary dashed edges (`note -.-> target`), zero `%%{init}%%`, zero `==>` thick arrows, single-edge-per-line syntax, and optional `--min-nodes` atomic density floor.
+  4. Built-in 20-Test Regression Self-Test (`--self-test`).
 
 Dual-mode execution (CLI or Antigravity `run_workflow` ScriptPath):
   CLI:
@@ -101,6 +102,7 @@ def evaluate_mermaid_source(
     compiler: Any,
     label: str = "candidate",
     lang: str = "zh",
+    min_nodes: int = 0,
 ) -> dict[str, Any]:
     g = compiler.parse_mermaid(mermaid_src)
     audit = compiler.audit_graph(g)
@@ -191,6 +193,31 @@ def evaluate_mermaid_source(
     total_edges = max(1, audit["total_edges"])
     cross_mod_ratio = round(audit["cross_mod_edges"] / total_edges, 3)
 
+    # --- Excalidraw-Native Mermaid Hard Gates (v2.1) ---
+    raw_lines = [ln.strip() for ln in mermaid_src.splitlines() if ln.strip()]
+    has_init_directive = any(ln.startswith("%%{init") for ln in raw_lines)
+    thick_arrow_lines = [ln for ln in raw_lines if "==>" in ln and not ln.startswith("%%")]
+    chained_edge_lines = [
+        ln for ln in raw_lines
+        if not ln.startswith("%%") and len(re.findall(r"-->|==>|-.->", ln)) >= 2
+    ]
+    styled_dashed_sgs: set[str] = set()
+    for ln in raw_lines:
+        m_st = re.match(r"^style\s+([A-Za-z0-9_]+)\s+(.*)$", ln)
+        if m_st and "stroke-dasharray" in m_st.group(2):
+            styled_dashed_sgs.add(m_st.group(1))
+    outer_sg_ids = [sg.id for sg in g.subgraphs.values() if sg.parent is None]
+    missing_sg_styles = [sg_id for sg_id in outer_sg_ids if sg_id not in styled_dashed_sgs]
+
+    # Auxiliary note nodes must point INTO their supported node (pre-positioned), not trail behind
+    trailing_dashed_notes: list[str] = []
+    for e in g.edges:
+        if e.style == "dashed":
+            src_cls = g.nodes[e.src].cls if e.src in g.nodes else ""
+            dst_cls = g.nodes[e.dst].cls if e.dst in g.nodes else ""
+            if dst_cls == "note" and src_cls != "note":
+                trailing_dashed_notes.append(f"{e.src} -.-> {e.dst}")
+
     # --- 5-Dimension Scoring Rubric (100 pts) ---
     repairs: list[str] = []
 
@@ -200,6 +227,24 @@ def evaluate_mermaid_source(
     s_spec -= len(audit["warnings"]) * 2.5
     if audit["total_edges"] > 450:
         s_spec -= 3.0
+    if has_init_directive:
+        s_spec -= 10.0
+        repairs.append("[HARD GATE] 禁止包含 `%%{init:...}%%` 指令（会破坏 Excalidraw 原生直角折线路由），第一行须直接以 `flowchart LR` 开头。")
+    if thick_arrow_lines:
+        s_spec -= min(10.0, len(thick_arrow_lines) * 4.0)
+        repairs.append(f"[HARD GATE] 检测到 {len(thick_arrow_lines)} 条粗箭头 `==>`，请统一使用 `-->` 实线箭头以保持 Excalidraw 线条一致。")
+    if chained_edge_lines:
+        s_spec -= min(12.0, len(chained_edge_lines) * 4.0)
+        repairs.append(f"[HARD GATE] 检测到 {len(chained_edge_lines)} 条链式简写边（如 `A --> B --> C`），请拆分为每行一条标准边。")
+    if missing_sg_styles:
+        s_spec -= min(12.0, len(missing_sg_styles) * 4.0)
+        repairs.append(
+            f"[HARD GATE] 外层分组 {missing_sg_styles} 缺少虚线外框样式，必须在末尾补齐 "
+            "`style Bxx fill:#FFFFFF,stroke:#D1D5DB,stroke-width:1px,stroke-dasharray:6 4,color:#3A3A3C`。"
+        )
+    if min_nodes > 0 and len(nodes) < min_nodes:
+        s_spec -= 10.0
+        repairs.append(f"[DENSITY GATE] 节点数 ({len(nodes)}) 低于设定的原子密度下限 ({min_nodes})，请对照事实台账展开细节而非整章压缩。")
     if lang == "zh" and len(nodes) >= 3 and cjk_node_ratio < 0.85:
         penalty = min(12.0, round((0.85 - cjk_node_ratio) * 20.0, 1))
         s_spec -= penalty
@@ -225,6 +270,12 @@ def evaluate_mermaid_source(
     if audit["logic_edges"] == 0 and len(nodes) > 6:
         s_rel -= 5.0
         repairs.append("[RELATION] 缺少显式横向强逻辑递进边。")
+    if trailing_dashed_notes:
+        s_rel -= min(10.0, len(trailing_dashed_notes) * 4.0)
+        repairs.append(
+            f"[HARD GATE] 检测到 {len(trailing_dashed_notes)} 条后置甩尾虚线 ({trailing_dashed_notes[:5]})，"
+            "辅助 note 节点必须前置回连目标节点（`Nxxx -.->|标签| Kxxx`），不得挂在主链末尾。"
+        )
     s_rel = max(0.0, round(s_rel, 1))
 
     # 3. Geometric Layout & Visual Clarity (20)
@@ -275,9 +326,19 @@ def evaluate_mermaid_source(
 
     total_score = round(s_spec + s_rel + s_geo + s_read + s_evid, 1)
     lang_ok = (lang != "zh") or (len(nodes) < 3) or (cjk_node_ratio >= 0.85)
+    density_ok = (min_nodes <= 0) or (len(nodes) >= min_nodes)
+    excalidraw_hygiene_ok = (
+        (not has_init_directive)
+        and (len(thick_arrow_lines) == 0)
+        and (len(chained_edge_lines) == 0)
+        and (len(missing_sg_styles) == 0)
+        and (len(trailing_dashed_notes) == 0)
+    )
     gate_passed = (
         audit["valid"]
         and lang_ok
+        and density_ok
+        and excalidraw_hygiene_ok
         and node_overlaps == 0
         and sg_overlaps == 0
         and outside_container == 0
@@ -319,6 +380,14 @@ def evaluate_mermaid_source(
             "cjk_node_ratio": cjk_node_ratio,
             "english_only_nodes": len(english_only_nodes),
         },
+        "excalidraw_hygiene": {
+            "has_init_directive": has_init_directive,
+            "thick_arrow_count": len(thick_arrow_lines),
+            "chained_edge_count": len(chained_edge_lines),
+            "missing_subgraph_styles": missing_sg_styles,
+            "trailing_dashed_notes": trailing_dashed_notes,
+            "hygiene_ok": excalidraw_hygiene_ok,
+        },
         "repairs": repairs,
         "_excalidraw_doc": excalidraw_doc,
         "_mermaid_src": mermaid_src,
@@ -334,6 +403,7 @@ def run_tournament(
     out_excalidraw: str | None = None,
     out_mmd: str | None = None,
     lang: str = "zh",
+    min_nodes: int = 0,
 ) -> dict[str, Any]:
     compiler = _load_compiler()
     evaluated: list[dict[str, Any]] = []
@@ -342,7 +412,7 @@ def run_tournament(
         if not p.exists():
             raise FileNotFoundError(f"Candidate file not found: {p_str}")
         src = _extract_mermaid(p.read_text(encoding="utf-8"))
-        res = evaluate_mermaid_source(src, compiler, label=p.name, lang=lang)
+        res = evaluate_mermaid_source(src, compiler, label=p.name, lang=lang, min_nodes=min_nodes)
         res["path"] = str(p)
         evaluated.append(res)
 
@@ -711,6 +781,44 @@ def run_self_test() -> dict[str, Any]:
         f"sg={els_by_id['sg1']['strokeColor']}/{els_by_id['sg1']['strokeStyle']}/{els_by_id['sg1']['roundness']}, solid={els_by_id['m1']['strokeColor']}, note={els_by_id['nt1']['strokeColor']}/{els_by_id['nt1']['strokeStyle']}",
     )
 
+    # Test 17: Rejects missing outer subgraph dashed frame style
+    no_sg_style_src = "\n".join(
+        ln for ln in golden_src.splitlines() if not ln.strip().startswith("style B02")
+    )
+    r17 = evaluate_mermaid_source(no_sg_style_src, compiler, label="missing_sg_style", lang="zh")
+    check(
+        "rejects_missing_subgraph_dashed_style",
+        (not r17["gate_passed"]) and "B02" in r17["excalidraw_hygiene"]["missing_subgraph_styles"],
+        f"gate={r17['gate_passed']}, missing={r17['excalidraw_hygiene']['missing_subgraph_styles']}",
+    )
+
+    # Test 18: Rejects trailing dashed note edge (note must point INTO target)
+    trailing_note_src = golden_src.replace("E_01 -.->|案例| K_02", "K_02 -.->|案例| E_01")
+    r18 = evaluate_mermaid_source(trailing_note_src, compiler, label="trailing_note", lang="zh")
+    check(
+        "rejects_trailing_dashed_note_edge",
+        (not r18["gate_passed"]) and len(r18["excalidraw_hygiene"]["trailing_dashed_notes"]) >= 1,
+        f"gate={r18['gate_passed']}, trailing={r18['excalidraw_hygiene']['trailing_dashed_notes']}",
+    )
+
+    # Test 19: Rejects %%{init}%% directive and ==> thick arrow
+    init_thick_src = "%%{init: {'flowchart': {'curve': 'stepBefore'}}}%%\n" + golden_src.replace("K_01 -->|形成制衡| K_02", "K_01 ==>|形成制衡| K_02")
+    r19 = evaluate_mermaid_source(init_thick_src, compiler, label="init_and_thick", lang="zh")
+    check(
+        "rejects_init_directive_and_thick_arrow",
+        (not r19["gate_passed"]) and r19["excalidraw_hygiene"]["has_init_directive"] and r19["excalidraw_hygiene"]["thick_arrow_count"] >= 1,
+        f"gate={r19['gate_passed']}, init={r19['excalidraw_hygiene']['has_init_directive']}, thick={r19['excalidraw_hygiene']['thick_arrow_count']}",
+    )
+
+    # Test 20: Rejects chained edge syntax (A --> B --> C)
+    chained_src = golden_src + "\n    MOD_02 --> K_03 --> K_04\n"
+    r20 = evaluate_mermaid_source(chained_src, compiler, label="chained_edge", lang="zh")
+    check(
+        "rejects_chained_edge_syntax",
+        (not r20["gate_passed"]) and r20["excalidraw_hygiene"]["chained_edge_count"] >= 1,
+        f"gate={r20['gate_passed']}, chained={r20['excalidraw_hygiene']['chained_edge_count']}",
+    )
+
     all_passed = all(t["passed"] for t in tests)
     result = {
         "mode": "self_test",
@@ -726,6 +834,7 @@ def run_self_test() -> dict[str, Any]:
 if "args" in globals() and isinstance(globals()["args"], dict):
     _a = globals()["args"]
     _lang = str(_a.get("lang") or "zh")
+    _min_nodes = int(_a.get("min_nodes") or 0)
     if _a.get("self_test"):
         _res = run_self_test()
         if not _res["all_passed"]:
@@ -736,6 +845,7 @@ if "args" in globals() and isinstance(globals()["args"], dict):
             out_excalidraw=_a.get("out_excalidraw"),
             out_mmd=_a.get("out_mmd"),
             lang=_lang,
+            min_nodes=_min_nodes,
         )
     elif _a.get("input"):
         run_tournament(
@@ -743,6 +853,7 @@ if "args" in globals() and isinstance(globals()["args"], dict):
             out_excalidraw=_a.get("out_excalidraw"),
             out_mmd=_a.get("out_mmd"),
             lang=_lang,
+            min_nodes=_min_nodes,
         )
     else:
         raise ValueError("Provide `self_test`, `tournament`, or `input` in Args.")
@@ -751,19 +862,20 @@ elif __name__ == "__main__":
     p.add_argument("input", nargs="?", default=None, help="Single .mmd file to evaluate")
     p.add_argument("--tournament", nargs="+", default=None, help="Two or more candidate .mmd files to rank")
     p.add_argument("--lang", choices=("zh", "en"), default="zh", help="Target output language (default: zh)")
+    p.add_argument("--min-nodes", type=int, default=0, help="Optional minimum atomic node count floor for long-form sources")
     p.add_argument("--out-excalidraw", default=None, help="Write winning candidate to .excalidraw")
     p.add_argument("--out-mmd", default=None, help="Copy winning candidate to .mmd")
-    p.add_argument("--self-test", action="store_true", help="Run built-in 16-test regression suite")
+    p.add_argument("--self-test", action="store_true", help="Run built-in 20-test regression suite")
     ns = p.parse_args()
     try:
         if ns.self_test:
             res = run_self_test()
             sys.exit(0 if res["all_passed"] else 1)
         elif ns.tournament:
-            res = run_tournament(ns.tournament, out_excalidraw=ns.out_excalidraw, out_mmd=ns.out_mmd, lang=ns.lang)
+            res = run_tournament(ns.tournament, out_excalidraw=ns.out_excalidraw, out_mmd=ns.out_mmd, lang=ns.lang, min_nodes=ns.min_nodes)
             sys.exit(0 if res["winner_gate_passed"] else 1)
         elif ns.input:
-            res = run_tournament([ns.input], out_excalidraw=ns.out_excalidraw, out_mmd=ns.out_mmd, lang=ns.lang)
+            res = run_tournament([ns.input], out_excalidraw=ns.out_excalidraw, out_mmd=ns.out_mmd, lang=ns.lang, min_nodes=ns.min_nodes)
             sys.exit(0 if res["winner_gate_passed"] else 1)
         else:
             p.print_help()

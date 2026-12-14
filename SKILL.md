@@ -16,8 +16,8 @@ A T0-grade agentic workflow that transforms arbitrary multimodal sources into hi
 
 1. **Universal Multimodal Ingestion & Chinese-First Localization**: Ingests PDF, EPUB, DOCX, Markdown, TXT, HTML, SRT/VTT subtitles, images, audio, video, and web URLs with strict factual boundaries (`【资料缺口说明】` on inaccessible content). **Default output language is idiomatic Simplified Chinese**: foreign-language sources (English, etc.) MUST be translated and localized to natural Chinese reading habits before/during graph construction, keeping essential acronyms, frameworks, formulas, tools, and proper nouns in concise bilingual form (e.g., `投资回报率（ROI）`, `反馈回路（Feedback Loop）`) unless the user explicitly asks for English (`--lang en`).
 2. **Code-Enforced Multi-Candidate Tournament Synthesis**: Uses [orchestrate_pipeline.py](./scripts/orchestrate_pipeline.py) (`run_workflow` + `parallel()`) — or structured multi-draft execution — to generate **3 architecturally distinct candidates** (`spine-first`, `taxonomy-first`, `evidence-dense`), evaluates all candidates through the identical deterministic harness, and promotes the **highest-scoring optimal edition**.
-3. **Deterministic Evaluation Harness** (`scripts/eval_harness.py` + `scripts/excalidraw_deconflict.py`): Scores every candidate on a **0–100 rubric** across five auditable dimensions — Spec & Localization Compliance (30), Structural & Relation Discipline (25), Geometric Layout, Zero-Overlap & Obstacle-Free Routing Verification (20), Readability & Text Density (15), and Evidence Coverage Balance (10) — plus runs a **16-test regression self-test suite** covering both Mermaid auditing and real-Excalidraw 10-check zero-interference & styling enforcement.
-4. **Bounded Self-Healing Loop**: Enforces explicit **Phase Contracts** (`Ingest & Localize → Parallel 3-Candidate Synthesis → Harness Tournament → Bounded Repair Loop → Finalize`) with a hard quality gate (`score >= 88`, `errors == 0`, `node_overlaps == 0`, `arrow_node_collisions == 0`) and a bounded repair budget (`max 3 iterations`, with stall detection).
+3. **Deterministic Evaluation Harness** (`scripts/eval_harness.py` + `scripts/excalidraw_deconflict.py`): Scores every candidate on a **0–100 rubric** across five auditable dimensions plus enforces **Excalidraw-Native Mermaid Hard Gates** (`missing_subgraph_styles == []`, `trailing_dashed_notes == []`, `has_init_directive == False`, `thick_arrow_count == 0`, `chained_edge_count == 0`, optional `--min-nodes` atomic density floor) and runs a **20-test regression self-test suite**.
+4. **Bounded Self-Healing Loop**: Enforces explicit **Phase Contracts** (`Ingest & Localize → Parallel 3-Candidate Synthesis → Harness Tournament → Bounded Repair Loop → Finalize`) with a hard quality gate (`score >= 88`, `errors == 0`, `hygiene_ok == True`, `node_overlaps == 0`, `arrow_node_collisions == 0`) and a bounded repair budget (`max 3 iterations`, with stall detection).
 
 ---
 
@@ -52,7 +52,14 @@ Or synthesize the 3 distinct Mermaid candidates directly in the scratch director
 - **Candidate B (`taxonomy-first`)**: Maximizes crisp top-down conceptual partitioning, parallel contrast branches, and clean vertical scannability.
 - **Candidate C (`evidence-dense`)**: Maximizes explicit formula/case/quote/risk auxiliary nodes attached via local labeled dashed lines.
 
-Every candidate MUST obey [architecture-spec.md](./references/architecture-spec.md): `flowchart LR`, **idiomatic Chinese wording by default** (bilingual parentheticals only for necessary proper terms), Klein Blue `#002FA7` high-contrast palette (`#3A3A3C` or darker text), `ROOT → all MOD` (MODs stacked top-to-bottom by default), strong chains horizontal, independent siblings vertical, in-MOD auxiliary dashed lines preserved, cross-MOD loose links filtered, zero forbidden meta-terms, and edge budget `≤ 500` (target `≤ 450`).
+**Pre-Flight Template & Hard Rules (NEVER draft `.mmd` from memory—verify every item before writing)**:
+- **Line 1**: `flowchart LR` directly — **NO `%%{init:...}%%` block** (distorts Excalidraw's native Dagre orthogonal elbow routing).
+- **Exact Palette & Shapes**: Klein Blue `#002FA7` (`root`/`key`), `#F2F2F2` (`mod`), soft gray `#D1D5DB` borders (`sub`/`kn`/`note`), `#8E8E93` (`risk`), text `#3A3A3C` or darker; `ID("...")` rounded for normal nodes, `ID["..."]` sharp for `key` conclusions.
+- **Clean Orthogonal Arrows**: Unified `-->` only (zero `==>`, zero chained `A --> B --> C`, zero cross-branch same-rank S-curves); keep primary structure a crisp spanning tree or right-flowing chains.
+- **Pre-Positioned Auxiliary Dashed Notes**: Every `note` node MUST point **INTO** its supported node (`Nxxx -.->|标签| Kxxx`), never trail behind at the chain tail.
+- **Mandatory Outer Subgraph Dashed Frames**: Every outer `subgraph B01..B0N` MUST end with `style Bxx fill:#FFFFFF,stroke:#D1D5DB,stroke-width:1px,stroke-dasharray:6 4,color:#3A3A3C`.
+- **Canonical Code Order**: `flowchart LR → classDef → ROOT → subgraphs & nodes → structure edges → logic edges → pre-positioned dashed edges → class → style B01..B0N`.
+- **Atomic Density (No Over-Compression)**: For full books, long podcasts, or multi-chapter sources, build the Fact Ledger first and target ~80–125 atomic nodes (pass `--min-nodes 80` to `eval_harness.py`) so real frameworks, examples, formulas, and contrasts are preserved rather than flattened into 3-line chapter summaries.
 
 ### Phase 3 — Harness Tournament & Bounded Self-Healing Loop
 Run [eval_harness.py](./scripts/eval_harness.py) in tournament mode across all candidates:
@@ -98,8 +105,10 @@ After the winning `.mmd` passes the deterministic harness gate, export the final
 - **MANDATORY Photographic Visual Self-Inspection**: Render at least one high-res close-up PNG tile of the post-deconflict `.excalidraw` via Excalidraw's official `exportToBlob` (`--render-dir` / `-RenderOnly -RenderDir`), open the PNG with `read_file`, and confirm with your own eyes that orthogonal arrows, centered edge labels, and Chinese node borders are crisp and unobstructed before delivering.
 - **Offline Fallback**: Only when no Chrome/Edge browser is installed at all, keep the `.excalidraw` compiled by `scripts/mermaid_to_excalidraw.py` and note in the verification ledger that the offline fallback layout was used.
 
+**Pure `.mmd`-First Option**: When the user asks for pure `.mmd` only (for direct paste into Excalidraw's native Mermaid importer), skip `.excalidraw` generation, deliver the audited `<stem>_知识图谱.mmd` + complete `mermaid` code block, and explicitly mark `Excalidraw 实际渲染：未执行` unless visually verified.
+
 Deliver the **winning optimal edition** as:
-1. **Saved files**: `<stem>_知识图谱.excalidraw` (official Excalidraw export), `<stem>_知识图谱.mmd`, `<stem>_scorecard.json`, and `<stem>_知识图谱报告.md`.
+1. **Saved files**: `<stem>_知识图谱.mmd` (always), plus `<stem>_知识图谱.excalidraw`, `<stem>_scorecard.json`, and `<stem>_知识图谱报告.md` when full Excalidraw export is requested.
 2. **Structured report**:
    - **一、图谱导读** (2–4 sentences: theme, modules, horizontal strong chains, vertical branches, cross-MOD filter scope).
    - **二、多方案择优与闭环审计摘要** (compact candidate scorecard showing why the winning edition beat alternative architectures + repair loop iterations taken).
