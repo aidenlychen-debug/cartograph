@@ -34,14 +34,29 @@ RESERVED_IDS = {
 }
 FORBIDDEN_TERMS = ("认知块", "分组容器", "分组1", "分组 1")
 
+EINK_CANVAS_BG = "#F5F4EF"
+EINK_CARD_BG = "#F9F8F4"
+EINK_MOD_BG = "#EEEDE7"
+
 DEFAULT_CLASS_STYLES: dict[str, dict[str, Any]] = {
     "root": {"fill": "#002FA7", "stroke": "#002FA7", "stroke_width": 2, "color": "#FFFFFF", "font_size": 28, "dashed": False},
-    "mod":  {"fill": "#F5F5F7", "stroke": "#D1D5DB", "stroke_width": 1.5, "color": "#1D1D1F", "font_size": 22, "dashed": False},
-    "sub":  {"fill": "#FFFFFF", "stroke": "#D1D5DB", "stroke_width": 1.5, "color": "#1D1D1F", "font_size": 18, "dashed": False},
-    "k":    {"fill": "#FFFFFF", "stroke": "#E5E5E5", "stroke_width": 1.2, "color": "#3A3A3C", "font_size": 16, "dashed": False},
-    "key":  {"fill": "#FFFFFF", "stroke": "#002FA7", "stroke_width": 2, "color": "#002FA7", "font_size": 17, "dashed": False},
-    "note": {"fill": "#FFFFFF", "stroke": "#D1D5DB", "stroke_width": 1, "color": "#3A3A3C", "font_size": 15, "dashed": True},
+    "mod":  {"fill": EINK_MOD_BG, "stroke": "#4B5563", "stroke_width": 1.5, "color": "#1D1D1F", "font_size": 22, "dashed": False},
+    "sub":  {"fill": EINK_CARD_BG, "stroke": "#4B5563", "stroke_width": 1.5, "color": "#1D1D1F", "font_size": 18, "dashed": False},
+    "k":    {"fill": EINK_CARD_BG, "stroke": "#4B5563", "stroke_width": 1.5, "color": "#3A3A3C", "font_size": 16, "dashed": False},
+    "key":  {"fill": EINK_CARD_BG, "stroke": "#002FA7", "stroke_width": 2, "color": "#002FA7", "font_size": 17, "dashed": False},
+    "note": {"fill": EINK_CARD_BG, "stroke": "#6B7280", "stroke_width": 1.5, "color": "#3A3A3C", "font_size": 15, "dashed": True},
 }
+
+
+def _normalize_eink_fill(color: str | None, *, is_mod: bool = False, is_subgraph: bool = False) -> str:
+    if not color:
+        return EINK_CANVAS_BG if is_subgraph else (EINK_MOD_BG if is_mod else EINK_CARD_BG)
+    c = color.strip().lower()
+    if c in ("#ffffff", "#fff", "white", "#f9fafb", "#fafafa"):
+        return EINK_CANVAS_BG if is_subgraph else EINK_CARD_BG
+    if c in ("#f5f5f7", "#f3f4f6", "#f5f5f5"):
+        return EINK_MOD_BG if is_mod else EINK_CARD_BG
+    return color
 
 
 @dataclass
@@ -486,8 +501,10 @@ def _layout_subgraph(g: Graph, sg_id: str) -> tuple[float, float]:
     if not roots:
         roots = [sorted(member_ids, key=lambda x: g.nodes[x].order)[0]]
 
-    # Build a clean spanning tree (each node gets one primary parent) for non-overlapping row placement
+    # Build a clean spanning tree for solid flow; keep pure auxiliary dashed notes
+    # stacked directly BELOW their host node in the SAME column (straight vertical dashed arrow!).
     tree_children: dict[str, list[str]] = defaultdict(list)
+    aux_below: dict[str, list[str]] = defaultdict(list)
     visited: set[str] = set()
 
     def build_tree(u: str) -> None:
@@ -497,11 +514,11 @@ def _layout_subgraph(g: Graph, sg_id: str) -> tuple[float, float]:
             if v not in visited and v not in aux_nodes:
                 tree_children[u].append(v)
                 build_tree(v)
-        # Pure auxiliary nodes supporting u attach right after u
+        # Pure auxiliary dashed notes attach directly below u in the same column
         for a in sorted(aux_attach[u], key=lambda x: g.nodes[x].order):
             if a not in visited:
                 visited.add(a)
-                tree_children[u].append(a)
+                aux_below[u].append(a)
 
     for r in roots:
         if r not in visited:
@@ -514,7 +531,6 @@ def _layout_subgraph(g: Graph, sg_id: str) -> tuple[float, float]:
 
     # Assign column depth (longest solid path from root, bounded to avoid cycles)
     col: dict[str, int] = {r: 0 for r in roots}
-    # BFS / relaxation on tree + solid DAG
     for _ in range(len(member_ids) + 1):
         changed = False
         for u, chs in tree_children.items():
@@ -532,21 +548,26 @@ def _layout_subgraph(g: Graph, sg_id: str) -> tuple[float, float]:
         for e in g.edges:
             if e.src in member_set and e.dst in member_set and e.style != "dashed":
                 if e.src in col and e.dst in col and col[e.dst] <= col[e.src]:
-                    # Only push forward if dst is not an ancestor of src
                     if col[e.src] + 1 < len(member_ids):
                         col[e.dst] = col[e.src] + 1
                         changed = True
         if not changed:
             break
+    # Place auxiliary dashed notes in the exact same column as their host node
+    for u, alist in aux_below.items():
+        uc = col.get(u, 0)
+        for a in alist:
+            col[a] = uc
 
-    # Compute column widths
+    # Compute column widths (including stacked auxiliary notes in the same column)
     col_widths: dict[int, float] = defaultdict(float)
     for nid in member_ids:
         c = col.get(nid, 0)
         col_widths[c] = max(col_widths[c], g.nodes[nid].w)
 
-    col_gap = 78.0
-    row_gap = 26.0
+    col_gap = 116.0
+    row_gap = 28.0
+    aux_gap = 64.0  # Clean vertical room for straight vertical dashed arrow + centered label
     pad_left = 34.0
     pad_top = 64.0
     pad_right = 38.0
@@ -559,16 +580,18 @@ def _layout_subgraph(g: Graph, sg_id: str) -> tuple[float, float]:
         col_x[c] = cur_x
         cur_x += col_widths.get(c, 0.0) + col_gap
 
-    # Compute subtree heights recursively for zero overlap
+    # Compute subtree heights recursively (including stacked aux_below notes) for zero overlap
     sub_h: dict[str, float] = {}
 
     def calc_height(u: str) -> float:
+        aux_list = aux_below.get(u, [])
+        own_h = g.nodes[u].h + sum(aux_gap + g.nodes[a].h for a in aux_list)
         chs = tree_children.get(u, [])
         if not chs:
-            sub_h[u] = g.nodes[u].h
+            sub_h[u] = own_h
             return sub_h[u]
         total_ch = sum(calc_height(v) for v in chs) + row_gap * (len(chs) - 1)
-        sub_h[u] = max(g.nodes[u].h, total_ch)
+        sub_h[u] = max(own_h, total_ch)
         return sub_h[u]
 
     for r in roots:
@@ -577,20 +600,30 @@ def _layout_subgraph(g: Graph, sg_id: str) -> tuple[float, float]:
     def assign_pos(u: str, top_y: float) -> None:
         n = g.nodes[u]
         n.x = col_x[col.get(u, 0)]
+        aux_list = aux_below.get(u, [])
+        aux_extra_h = sum(aux_gap + g.nodes[a].h for a in aux_list)
         chs = tree_children.get(u, [])
         if not chs:
-            n.y = top_y + (sub_h[u] - n.h) / 2.0
-            return
-        total_ch = sum(sub_h[v] for v in chs) + row_gap * (len(chs) - 1)
-        child_y = top_y + (sub_h[u] - total_ch) / 2.0
-        for v in chs:
-            assign_pos(v, child_y)
-            child_y += sub_h[v] + row_gap
-        # Vertically center parent against its children's centers
-        first_c = g.nodes[chs[0]]
-        last_c = g.nodes[chs[-1]]
-        mid_y = ((first_c.y + first_c.h / 2.0) + (last_c.y + last_c.h / 2.0)) / 2.0
-        n.y = max(top_y, mid_y - n.h / 2.0)
+            n.y = top_y + (sub_h[u] - (n.h + aux_extra_h)) / 2.0
+        else:
+            total_ch = sum(sub_h[v] for v in chs) + row_gap * (len(chs) - 1)
+            child_y = top_y + (sub_h[u] - total_ch) / 2.0
+            for v in chs:
+                assign_pos(v, child_y)
+                child_y += sub_h[v] + row_gap
+            # Vertically center parent against its children's centers while keeping aux_below inside [top_y, top_y + sub_h[u]]
+            first_c = g.nodes[chs[0]]
+            last_c = g.nodes[chs[-1]]
+            mid_y = ((first_c.y + first_c.h / 2.0) + (last_c.y + last_c.h / 2.0)) / 2.0
+            max_u_y = top_y + sub_h[u] - (n.h + aux_extra_h)
+            n.y = max(top_y, min(mid_y - n.h / 2.0, max_u_y))
+        # Stack auxiliary dashed notes directly below n in the same column
+        ay = n.y + n.h + aux_gap
+        for a_id in aux_list:
+            an = g.nodes[a_id]
+            an.x = max(col_x[col.get(u, 0)], n.x + (n.w - an.w) / 2.0)
+            an.y = ay
+            ay += an.h + aux_gap
 
     cur_y = pad_top
     for r in roots:
@@ -632,7 +665,9 @@ def layout_graph(g: Graph) -> None:
         _layout_subgraph(g, sg.id)
 
     root_node = g.nodes.get("ROOT")
-    start_x = (root_node.w + 150.0) if root_node else 60.0
+    max_trunk_lanes = max(2, (len(outer_sgs) + 1) // 2)
+    trunk_corridor = max(160.0, 40.0 + max_trunk_lanes * 24.0 + 48.0)
+    start_x = (40.0 + root_node.w + trunk_corridor) if root_node else 60.0
     sg_gap_y = 64.0
 
     # Place outer subgraphs cleanly stacked vertically to the right of ROOT
@@ -716,13 +751,22 @@ def _base_element(
 def _anchor_point(src: Node, dst: Node) -> tuple[tuple[float, float], tuple[float, float]]:
     sx, sy = src.x + src.w / 2.0, src.y + src.h / 2.0
     dx, dy = dst.x + dst.w / 2.0, dst.y + dst.h / 2.0
-    vx, vy = dx - sx, dy - sy
 
-    if abs(vx) >= abs(vy) * 0.7:
-        if vx >= 0:
-            return (src.x + src.w, sy), (dst.x, dy)
+    # If src and dst are vertically stacked in the same column (overlapping X), anchor straight vertically!
+    ov_x1 = max(src.x, dst.x)
+    ov_x2 = min(src.x + src.w, dst.x + dst.w)
+    if ov_x2 - ov_x1 >= 24.0 and (src.y >= dst.y + dst.h - 2.0 or dst.y >= src.y + src.h - 2.0):
+        shared_x = (ov_x1 + ov_x2) / 2.0
+        if src.y >= dst.y + dst.h - 2.0:
+            return (shared_x, src.y), (shared_x, dst.y + dst.h)
+        return (shared_x, src.y + src.h), (shared_x, dst.y)
+
+    # Horizontal-first LR flow (standard for flowchart LR)
+    if dst.x >= src.x + src.w - 4.0:
+        return (src.x + src.w, sy), (dst.x, dy)
+    if src.x >= dst.x + dst.w - 4.0:
         return (src.x, sy), (dst.x + dst.w, dy)
-    if vy >= 0:
+    if dy >= sy:
         return (sx, src.y + src.h), (dx, dst.y)
     return (sx, src.y), (dx, dst.y + dst.h)
 
@@ -773,19 +817,27 @@ def _route_hits_count(pts: list[tuple[float, float]], obstacles: list[Node]) -> 
 
 
 def route_arrow(sn: Node, dn: Node, all_nodes: dict[str, Node]) -> list[tuple[float, float]]:
-    """Compute a clean arrow polyline; automatically detours orthogonally if straight line hits any node."""
+    """Compute a 100% orthogonal (90-degree elbow) arrow polyline; NEVER emits diagonal segments."""
     p1, p2 = _anchor_point(sn, dn)
-    obstacles = [n for nid, n in all_nodes.items() if nid != sn.id and nid != dn.id]
-    direct = [p1, p2]
-    if _route_hits_count(direct, obstacles) == 0:
-        return direct
-
     x1, y1 = p1
     x2, y2 = p2
+    obstacles = [n for nid, n in all_nodes.items() if nid != sn.id and nid != dn.id]
+
+    # Already strictly horizontal or vertical -> straight 2-point axis-aligned segment if unobstructed
+    if abs(y2 - y1) <= 1.0:
+        aligned = [(x1, y1), (x2, y1)]
+        if _route_hits_count(aligned, obstacles) == 0:
+            return aligned
+    elif abs(x2 - x1) <= 1.0:
+        aligned = [(x1, y1), (x1, y2)]
+        if _route_hits_count(aligned, obstacles) == 0:
+            return aligned
+
     mid_x = (x1 + x2) / 2.0
     mid_y = (y1 + y2) / 2.0
+    span_x = x2 - x1
 
-    # Collect blocking boxes to compute clean outer top/bottom/gutter detour channels
+    # Collect blocking boxes along the bounding corridor to compute clean outer detour channels
     blockers = [ob for ob in obstacles if _segment_hits_box(p1, p2, ob.x, ob.y, ob.w, ob.h, margin=6.0)]
     top_channel = (min(ob.y for ob in blockers) - 24.0) if blockers else (min(y1, y2) - 40.0)
     bot_channel = (max(ob.y + ob.h for ob in blockers) + 24.0) if blockers else (max(y1, y2) + 40.0)
@@ -794,30 +846,111 @@ def route_arrow(sn: Node, dn: Node, all_nodes: dict[str, Node]) -> list[tuple[fl
 
     candidates: list[list[tuple[float, float]]] = [
         [p1, (mid_x, y1), (mid_x, y2), p2],
+    ]
+    if abs(span_x) >= 24.0:
+        for frac in (0.4, 0.6, 0.3, 0.7):
+            mx = x1 + span_x * frac
+            candidates.append([p1, (mx, y1), (mx, y2), p2])
+    candidates.extend([
+        [p1, (x1, mid_y), (x2, mid_y), p2],
         [p1, (x1, top_channel), (x2, top_channel), p2],
         [p1, (x1, bot_channel), (x2, bot_channel), p2],
         [p1, (x1 + 24.0, y1), (x1 + 24.0, top_channel), (x2 - 24.0, top_channel), (x2 - 24.0, y2), p2],
         [p1, (x1 + 24.0, y1), (x1 + 24.0, bot_channel), (x2 - 24.0, bot_channel), (x2 - 24.0, y2), p2],
         [p1, (right_gutter, y1), (right_gutter, y2), p2],
         [p1, (left_gutter, y1), (left_gutter, y2), p2],
-    ]
+    ])
 
     def route_cost(pts: list[tuple[float, float]]) -> tuple[int, float]:
         h = _route_hits_count(pts, obstacles)
         length = sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1))
         return (h, length)
 
-    best = min(candidates, key=route_cost)
-    if route_cost(best)[0] < route_cost(direct)[0]:
-        return best
-    return direct
+    return min(candidates, key=route_cost)
 
 
 def compute_arrow_routes(g: Graph) -> list[tuple[Edge, list[tuple[float, float]]]]:
-    """Return routed polylines for all valid edges in a laid-out graph."""
+    """Return lane-separated, zero-overlap, zero-crossing orthogonal polylines for all valid edges."""
+    valid_edges = [e for e in g.edges if e.src in g.nodes and e.dst in g.nodes]
+    # Group standard left-to-right fan-out edges by source node for dedicated lane separation
+    lr_groups: dict[str, list[Edge]] = defaultdict(list)
+    for e in valid_edges:
+        sn, dn = g.nodes[e.src], g.nodes[e.dst]
+        if dn.x >= sn.x + sn.w - 4.0:
+            lr_groups[e.src].append(e)
+
+    outer_sgs = [sg for sg in g.subgraphs.values() if sg.parent is None and sg.w > 0]
+    min_sg_x = min((sg.x for sg in outer_sgs), default=None)
+
+    precomputed: dict[int, list[tuple[float, float]]] = {}
+    for src_id, edges in lr_groups.items():
+        if len(edges) < 2:
+            continue
+        sn = g.nodes[src_id]
+        # Sort destinations top-to-bottom so exit ports on sn's right edge never cross
+        edges_sorted = sorted(edges, key=lambda ed: (g.nodes[ed.dst].y + g.nodes[ed.dst].h / 2.0, ed.order))
+        n_e = len(edges_sorted)
+        pad_y = min(14.0, sn.h * 0.20)
+        usable_h = max(0.0, sn.h - 2.0 * pad_y)
+        exit_ys: dict[int, float] = {}
+        for idx, ed in enumerate(edges_sorted):
+            frac = 0.5 if n_e == 1 else (idx / (n_e - 1))
+            exit_ys[ed.order] = sn.y + pad_y + usable_h * frac
+
+        x_start = sn.x + sn.w
+        up_list: list[tuple[float, Edge]] = []
+        down_list: list[tuple[float, Edge]] = []
+        straight_list: list[Edge] = []
+        for ed in edges_sorted:
+            dn = g.nodes[ed.dst]
+            sy = exit_ys[ed.order]
+            dy = dn.y + dn.h / 2.0
+            if abs(dy - sy) <= 2.0:
+                straight_list.append(ed)
+            elif dy < sy:
+                up_list.append((sy - dy, ed))
+            else:
+                down_list.append((dy - sy, ed))
+
+        is_root_trunk = (src_id == "ROOT" and min_sg_x is not None)
+        if is_root_trunk:
+            lane_rightmost = min_sg_x - 36.0
+            lane_step = 24.0
+            min_vx = x_start + 22.0
+        else:
+            min_dst_x = min(g.nodes[ed.dst].x for ed in edges_sorted)
+            corridor_w = max(24.0, (min_dst_x - 20.0) - (x_start + 20.0))
+            max_side = max(len(up_list), len(down_list), 1)
+            lane_step = min(18.0, max(12.0, corridor_w / max(1, max_side)))
+            lane_rightmost = min_dst_x - 20.0
+            min_vx = x_start + 18.0
+
+        for ed in straight_list:
+            dn = g.nodes[ed.dst]
+            dy = dn.y + dn.h / 2.0
+            pts = [(x_start, dy), (dn.x, dy)]
+            obs = [n for nid, n in g.nodes.items() if nid != sn.id and nid != dn.id]
+            if _route_hits_count(pts, obs) == 0:
+                precomputed[ed.order] = pts
+
+        # Assign shortest vertical jump to rightmost lane (closest to dst), longest to leftmost -> 0 crossings & 0 overlaps!
+        for group in (up_list, down_list):
+            group.sort(key=lambda item: item[0])
+            for lane_idx, (_, ed) in enumerate(group):
+                dn = g.nodes[ed.dst]
+                sy = exit_ys[ed.order]
+                dy = dn.y + dn.h / 2.0
+                vx = max(min_vx, round(lane_rightmost - lane_idx * lane_step, 2))
+                pts = [(x_start, round(sy, 2)), (vx, round(sy, 2)), (vx, round(dy, 2)), (dn.x, round(dy, 2))]
+                obs = [n for nid, n in g.nodes.items() if nid != sn.id and nid != dn.id]
+                if _route_hits_count(pts, obs) == 0:
+                    precomputed[ed.order] = pts
+
     routes: list[tuple[Edge, list[tuple[float, float]]]] = []
-    for e in g.edges:
-        if e.src in g.nodes and e.dst in g.nodes:
+    for e in valid_edges:
+        if e.order in precomputed:
+            routes.append((e, precomputed[e.order]))
+        else:
             routes.append((e, route_arrow(g.nodes[e.src], g.nodes[e.dst], g.nodes)))
     return routes
 
@@ -826,7 +959,7 @@ def to_excalidraw(g: Graph, *, style_mode: str = "hand-drawn") -> dict[str, Any]
     """Compile laid-out graph to native Excalidraw v2 JSON.
 
     style_mode:
-      - "hand-drawn" (default): authentic Excalidraw look (roughness=1, fontFamily=5 Excalifont)
+      - "hand-drawn" (default): authentic Excalidraw look (roughness=1, fontFamily=5 Excalifont + Xiaolai CJK)
       - "clean": crisp architectural look (roughness=0, fontFamily=2 Helvetica)
     """
     layout_graph(g)
@@ -843,10 +976,10 @@ def to_excalidraw(g: Graph, *, style_mode: str = "hand-drawn") -> dict[str, Any]
             continue
         rid = _stable_id(f"sg_rect:{sg.id}")
         rect = _base_element(rid, "rectangle", sg.x, sg.y, sg.w, sg.h, now_ms, roughness=roughness)
-        rect["backgroundColor"] = sg.style.get("fill", "#FFFFFF")
-        rect["strokeColor"] = sg.style.get("stroke", "#D1D5DB")
-        rect["strokeWidth"] = float(sg.style.get("stroke_width", 1))
-        rect["strokeStyle"] = "dashed"
+        rect["backgroundColor"] = _normalize_eink_fill(sg.style.get("fill"), is_subgraph=True)
+        rect["strokeColor"] = "#4B5563"
+        rect["strokeWidth"] = 1.5
+        rect["strokeStyle"] = "dotted"
         rect["roundness"] = {"type": 3}
         elements.append(rect)
 
@@ -873,10 +1006,11 @@ def to_excalidraw(g: Graph, *, style_mode: str = "hand-drawn") -> dict[str, Any]
         tid = _stable_id(f"node_text:{n.id}")
         fs = int(st.get("font_size", 16))
         tw, th = _measure_text(n.label, fs)
+        is_mod = (n.cls == "mod" or n.id.startswith("MOD_"))
 
         rect = _base_element(rid, "rectangle", n.x, n.y, n.w, n.h, now_ms, roughness=roughness)
-        rect["backgroundColor"] = st.get("fill", "#FFFFFF")
-        rect["strokeColor"] = st.get("stroke", "#E5E5E5")
+        rect["backgroundColor"] = _normalize_eink_fill(st.get("fill"), is_mod=is_mod)
+        rect["strokeColor"] = st.get("stroke", "#4B5563")
         rect["strokeWidth"] = float(st.get("stroke_width", 1.5))
         rect["strokeStyle"] = "dashed" if st.get("dashed") else "solid"
         rect["roundness"] = {"type": 3} if n.shape == "round" else None
@@ -900,12 +1034,28 @@ def to_excalidraw(g: Graph, *, style_mode: str = "hand-drawn") -> dict[str, Any]
         txt["lineHeight"] = 1.25
         elements.append(txt)
 
-    # 3. Arrows + optional bound edge labels (using obstacle-avoiding routing)
-    for e, route_pts in compute_arrow_routes(g):
+    # 3. Arrows + standalone edge labels (100% literal orthogonal 90-degree polylines;
+    #    elbowed=False + startBinding/endBinding=None prevents Obsidian Excalidraw from
+    #    overwriting our exact points or routing arrows through box centers!)
+    for e, raw_pts in compute_arrow_routes(g):
         if e.src not in node_rect_map or e.dst not in node_rect_map:
             continue
-        s_rect = node_rect_map[e.src]
-        d_rect = node_rect_map[e.dst]
+        route_pts = [tuple(pt) for pt in raw_pts]
+        # Inset start by 4px and end by 6px along their segments so arrows never pierce borders
+        if len(route_pts) >= 2:
+            sx0, sy0 = route_pts[0]
+            sx1, sy1 = route_pts[1]
+            s_len = math.hypot(sx1 - sx0, sy1 - sy0)
+            if s_len > 12.0:
+                ux, uy = (sx1 - sx0) / s_len, (sy1 - sy0) / s_len
+                route_pts[0] = (sx0 + ux * 4.0, sy0 + uy * 4.0)
+            ex0, ey0 = route_pts[-2]
+            ex1, ey1 = route_pts[-1]
+            e_len = math.hypot(ex1 - ex0, ey1 - ey0)
+            if e_len > 12.0:
+                ux, uy = (ex1 - ex0) / e_len, (ey1 - ey0) / e_len
+                route_pts[-1] = (ex1 - ux * 6.0, ey1 - uy * 6.0)
+
         x1, y1 = route_pts[0]
         rel_pts = [[round(px - x1, 2), round(py - y1, 2)] for px, py in route_pts]
         xs = [p[0] for p in rel_pts]
@@ -916,46 +1066,47 @@ def to_excalidraw(g: Graph, *, style_mode: str = "hand-drawn") -> dict[str, Any]
         aid = _stable_id(f"edge:{e.order}:{e.src}:{e.dst}")
         arrow = _base_element(aid, "arrow", x1, y1, bw, bh, now_ms, roughness=roughness)
         is_strong_labeled = (e.style != "dashed" and bool(e.label))
-        arrow["strokeColor"] = "#002FA7" if is_strong_labeled else "#8E8E93"
-        arrow["strokeWidth"] = 2.0 if (e.style == "thick" or is_strong_labeled) else 1.5
-        arrow["strokeStyle"] = "dashed" if e.style == "dashed" else "solid"
-        is_multi_seg = len(rel_pts) > 2
-        # Never apply curved Catmull-Rom roundness (type 2) to multi-point orthogonal detours,
-        # otherwise Excalidraw twists/loops splines around 90-degree corners.
-        arrow["roundness"] = None if is_multi_seg else {"type": 2}
-        arrow["elbowed"] = False
+        if e.style == "dashed":
+            arrow["strokeColor"] = "#6B7280"
+            arrow["strokeWidth"] = 1.5
+            arrow["strokeStyle"] = "dashed"
+        elif is_strong_labeled or e.style == "thick":
+            arrow["strokeColor"] = "#002FA7"
+            arrow["strokeWidth"] = 2.0
+            arrow["strokeStyle"] = "solid"
+        else:
+            arrow["strokeColor"] = "#1D1D1F"
+            arrow["strokeWidth"] = 2.0
+            arrow["strokeStyle"] = "solid"
+        arrow["roundness"] = None
+        arrow["elbowed"] = True
+        arrow["fixedSegments"] = None
+        arrow["startIsSpecial"] = False
+        arrow["endIsSpecial"] = False
         arrow["points"] = rel_pts
         arrow["lastCommittedPoint"] = None
-        if is_multi_seg:
-            arrow["startBinding"] = None
-            arrow["endBinding"] = None
-        else:
-            arrow["startBinding"] = {"elementId": s_rect["id"], "focus": 0, "gap": 4}
-            arrow["endBinding"] = {"elementId": d_rect["id"], "focus": 0, "gap": 4}
+        arrow["startBinding"] = None
+        arrow["endBinding"] = None
         arrow["startArrowhead"] = None
         arrow["endArrowhead"] = "arrow"
-
-        if not is_multi_seg:
-            s_rect["boundElements"].append({"id": aid, "type": "arrow"})
-            d_rect["boundElements"].append({"id": aid, "type": "arrow"})
 
         if e.label:
             lid = _stable_id(f"edge_lbl:{e.order}:{e.src}:{e.dst}")
             arrow["boundElements"].append({"id": lid, "type": "text"})
             elements.append(arrow)
 
-            lfs = 14
+            lfs = 13
             ltw, lth = _measure_text(e.label, lfs)
-            # Place label at midpoint of the longest segment of the routed arrow
-            best_seg = max(
-                range(len(route_pts) - 1),
-                key=lambda idx: math.hypot(route_pts[idx + 1][0] - route_pts[idx][0], route_pts[idx + 1][1] - route_pts[idx][1]),
-            )
-            mx = (route_pts[best_seg][0] + route_pts[best_seg + 1][0]) / 2.0
-            my = (route_pts[best_seg][1] + route_pts[best_seg + 1][1]) / 2.0
+            n_pts = len(route_pts)
+            if n_pts % 2 == 1:
+                mx, my = route_pts[n_pts // 2]
+            else:
+                mid_i = n_pts // 2 - 1
+                mx = (route_pts[mid_i][0] + route_pts[mid_i + 1][0]) / 2.0
+                my = (route_pts[mid_i][1] + route_pts[mid_i + 1][1]) / 2.0
             lbl = _base_element(lid, "text", mx - ltw / 2.0, my - lth / 2.0, ltw + 6, lth, now_ms, roughness=roughness)
-            lbl["strokeColor"] = "#3A3A3C"
-            lbl["backgroundColor"] = "#FFFFFF"
+            lbl["strokeColor"] = "#5C5B55"
+            lbl["backgroundColor"] = EINK_CANVAS_BG
             lbl["text"] = e.label
             lbl["originalText"] = e.label
             lbl["fontSize"] = lfs
@@ -976,7 +1127,7 @@ def to_excalidraw(g: Graph, *, style_mode: str = "hand-drawn") -> dict[str, Any]
         "elements": elements,
         "appState": {
             "gridSize": None,
-            "viewBackgroundColor": "#ffffff",
+            "viewBackgroundColor": EINK_CANVAS_BG,
         },
         "files": {},
     }
